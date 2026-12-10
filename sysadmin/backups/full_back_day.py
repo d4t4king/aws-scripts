@@ -1,21 +1,32 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
+"""Run a full local backup on the first Saturday of the month.
 
-import os
+Intended to be scheduled daily; on any other day it only reports why it
+did nothing.
+"""
+
 import datetime
-from subprocess import check_output
+import subprocess
+from pathlib import Path
 
-today = datetime.datetime.today()
+BACKUP_SCRIPT = Path(__file__).resolve().with_name("backup_local.sh")
+SATURDAY = 5  # date.weekday(): Monday is 0
 
-print("Today is the {0} of {1}, {2}.".format(today.day, today.month, today.year))
 
-if today.day < 10:
-    if today.weekday == 5:
-        print("Run the full backup.")
-        with open(os.devnull, 'w') as devnull:
-            output = check_output(["/root/aws-scripts/backup_local.sh", "full"], stdout=devnull)
-            print("output={0}".format(output))
+def main():
+    """Start the backup if today is the first Saturday of the month."""
+    today = datetime.date.today()
+    print(f"Today is {today.isoformat()}.")
+    if today.day > 7:
+        print("Not in the first week of the month.")
+    elif today.weekday() != SATURDAY:
+        print("Today is not Saturday.  Don't run the full backup.")
     else:
-        print("Today is not Saturday.  DOn't run the full backup.")
-else:
-    print("Not in the first week of the month.")
+        print("Run the full backup.")
+        # Discard tar's file listing; errors still reach stderr.
+        subprocess.run([BACKUP_SCRIPT, "full"], check=True,
+                       stdout=subprocess.DEVNULL)
 
+
+if __name__ == "__main__":
+    main()
