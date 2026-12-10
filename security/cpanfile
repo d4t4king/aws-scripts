@@ -1,4 +1,6 @@
 requires Cwd;
+requires DBD::SQLite;
+requires DBI;
 requires Data::Dumper::Simple;
 requires Geo::IP::PurePerl;
 requires Getopt::Long;

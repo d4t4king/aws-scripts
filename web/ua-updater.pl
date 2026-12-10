@@ -1,167 +1,83 @@
-#!/usr/bin/perl -w
+#!/usr/bin/perl
+
+# Records the user agents found in the combined access log and classifies them.
+# User agents are attacker controlled: they only ever reach the database through
+# placeholders, and never through a shell.
 
 use strict;
 use warnings;
-no if $] >= 5.018, warnings => "experimental::smartmatch";
-use feature qw(switch);
-use Data::Dumper;
 
-my $sqlite = '/usr/bin/sqlite3';
-my $db = '/www/db/useragents';
-my ($ua);
-my (%uas, %dbdata);
+use DBI;
 
-if ( ! -f $db || -z $db ) {
-	system("sqlite3 $db 'CREATE TABLE useragents(uas varhcar(255), type varchar(255), hitcount int);'");
-}
+my $database_path = '/www/db/useragents';
+my $log_path      = '/tmp/access_log';
 
-#open IN, "</var/log/nginx/access.log" or die "Couldn't access /var/log/nginx/access.log: $! \n";
-open IN, "</tmp/access_log" or die "Couldn't access /tmp/access.log: $! \n";
-while (my $line = <IN>) {
-	chomp($line);
-	if ($line =~ /((?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?))\s*\-\s*.*?\s*\[(.*?)\]\s*\"(.*?)\"\s*(\d+)\s*\d+\s*\".*?\"\s*\"(.*?)\"/) {
-		$ua = $5;
-		# FIX ME!!!
-		# Temporary fix for bash UA bug checking
-		#$ua =~ s/&//g;
-		#$ua =~ s#\/##g;
-		#$ua = quotemeta($ua);
-		if ($ua =~ /[&\\]/) { print STDERR "$ua\n"; next; }
-		$uas{$ua}++;
+# Ordered [type, pattern] pairs; the first match wins.
+my @rules = (
+	['bot',            qr/(?:[Bb]ot|Mediapartners-Google|apach0day|LinkWalker\/[0-9.]+|BPImageWalker\/[0-9.]+|AdnormCrawler|facebookexternalhit\/[0-9.]+)/],
+	['malware',        qr/ZmEu/],
+	['shellshock',     qr/(?:\(\)\s*\{\s*\:\;\s*\}|shellshock-scan|\(\)\{\.\;\}\;wget)/],
+	['media-player',   qr/Windows-Media-Player\\?\/?[0-9.]+/],
+	['automaton',      qr/^(?:[wW]get|[Hh][Tt][Tt]rack|LWP\:\:Simple\/[0-9.]* libwww-perl\/[0-9.]*|Python-httplib2\/[0-9.]+ \(gzip\)|Curl\/PHP [0-9.]+)/],
+	['automaton',      qr/^(?:TrackBack.*?|java|curl|libwww-perl\/[0-9.])/],
+	['unknown',        qr/(?:wispr|paros|brutus|\\?.nasl|jBrowser-WAP)/],
+	['mobile',         qr/^Nokia7650/],
+	['scanner',        qr/(?:webinspect|w3af\.sourceforge\.net|Mozilla\/?[0-9.]* \(Nikto\/?[0-9.]*\)|masscan\/[0-9.]+|Cloud mapping experiment)/],
+	['unknown',        qr/^$/],
+	['browser likely', qr/^Mozilla.*?Windows.*?Gecko.*?\sFirefox/],
+	['mobile',         qr/^Mozilla.*?(?:iPad|iPhone).*?AppleWebKit.*?Gecko.*?\sMobile/],
+	['mobile',         qr/^Mozilla\/?[0-9.]* \(PLAYSTATION \d+\; [0-9.]+\)/],
+	['browser likely', qr/^Mozilla.*?MSIE.*?Windows NT/],
+	['browser likely', qr/^Lynx \(textmode\)/],
+	['mobile',         qr/^Mozilla.*?Linux.*?\s+Android.*?AppleWebKit.*?Mobile Safari/],
+	['browser likely', qr/^Mozilla.*?X11.*?Gecko.*? Firefox/],
+	['unknown',        qr/^\-$/],
+	['bot',            qr/^Mozilla.*? Ask Jeeves/],
+	['browser likely', qr/^Mozilla.*?Windows.*?AppleWebKit.*?Chrome.*?Safari/],
+	['browser likely', qr/Opera\/?[0-9.]+ \(Windows NT [0-9.]+.*?\) Presto\/?[0-9.]+/],
+	['unknown',        qr/^Mozilla\/?[0-9.]+( \(compatible;.*\))?$/],
+	['scanner',        qr/(?:http:\/\/validator.w3.org\/services|W3C_I18n-Checker\/[0-9.]+|Validator.nu\/LV)/],
+	['automaton',      qr/HTTP_Request2\/[0-9.]+ \(http:\/\/pear.php.net\/package\/http_request2\) PHP\/[0-9.]+/],
+	['browser likely', qr/^Mozilla.*?Macintosh.*?Chrome.*?Safari/],
+);
+
+# Returns the matching type, or an empty string when no rule applies.
+sub classify {
+	my ($user_agent) = @_;
+	foreach my $rule (@rules) {
+		return $rule->[0] if $user_agent =~ $rule->[1];
 	}
-}
-close IN;
-
-my @data = `$sqlite $db "select uas,hitcount from useragents"`;
-#print Dumper(@data);
-foreach my $line ( @data ) {
-	chomp($line);
-	my ($dbua, $hc) = split(/\|/, $line);
-	#print "$dbua\t$hc\n";
-	if ((!defined($hc)) || ($hc eq "")) { $hc = 0; }
-	$dbdata{$dbua} = $hc;
+	return '';
 }
 
-# update the user-agents we already know about
-foreach my $dbua (keys %dbdata) {
-	if (exists($uas{$dbua})) {
-		my $cnt = $uas{$dbua} + $dbdata{$dbua};
-		system("$sqlite $db \"update useragents set hitcount='$cnt' where uas='$dbua'\"");
-		delete($uas{$dbua});
-	}
+my $ipv4 = qr/(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)/;
+my %hits;
+open my $log, '<', $log_path or die "Couldn't access $log_path: $! \n";
+while (my $line = <$log>) {
+	$hits{$1}++ if $line =~ /$ipv4\s*\-\s*.*?\s*\[.*?\]\s*\".*?\"\s*\d+\s*\d+\s*\".*?\"\s*\"(.*?)\"/;
+}
+close $log;
+
+# One transaction: far faster than a commit per row, and all-or-nothing.
+my $database = DBI->connect("dbi:SQLite:dbname=$database_path", '', '',
+	{ RaiseError => 1, PrintError => 0, AutoCommit => 0 });
+$database->do('CREATE TABLE IF NOT EXISTS useragents(uas varchar(255), type varchar(255), hitcount int)');
+$database->do('CREATE INDEX IF NOT EXISTS useragents_uas ON useragents(uas)');
+
+my $add_hits = $database->prepare('UPDATE useragents SET hitcount = COALESCE(hitcount, 0) + ? WHERE uas = ?');
+my $insert   = $database->prepare('INSERT INTO useragents (uas, type, hitcount) VALUES (?, ?, ?)');
+foreach my $user_agent (keys %hits) {
+	next if $add_hits->execute($hits{$user_agent}, $user_agent) > 0;
+	$insert->execute($user_agent, classify($user_agent), $hits{$user_agent});
 }
 
-# insert whatever is left
-# try to identify what type it is.
-foreach my $ua ( keys %uas ) {
-	given ($ua) {
-		when (/(?:bot|Mediapartners-Google)/) { system("$sqlite $db \"update useragents set type='bot' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/(?:\(\)\s*\{\s*\:\;\s*\}|\(\)\{\.\;\}\;wget|shellshock-scan)/) { system("$sqlite $db \"update useragents set type='shellshock' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/Windows-Media-Player\\?\/?[0-9.]+/) { system("$sqlite $db \"update useragents set type='media-player' where uas='$ua'\"");	if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^(?:[wW]get|[Hh][Tt][Tt]rack)|LWP\:\:Simple\/[0-9.]* libwww-perl\/[0-9.]*/) { 
-			system("$sqlite $db \"update useragents set type='automaton' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/^(?:TrackBack.*?|java|curl|libwww-perl\/[0-9.]|Curl\/PHP [0-9.]+)/) { 
-			system("$sqlite $db \"update useragents set type='automaton' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/(?:wispr|paros|brutus|\\?.nasl|jBrowser-WAP)/) { system("$sqlite $db \"update useragents set type='unknown' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Nokia7650.*?/) { system("$sqlite $db \"update useragents set type='mobile' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/(?:webinspect|w3af\.sourceforge\.net|Mozilla\/?[0-9.]* \(Nikto\/?[0-9.]+\)|Cloud mapping experiment)/) { 
-			system("$sqlite $db \"update useragents set type='scanner' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/^$/) { system("$sqlite $db \"update useragents set type='unknown' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Mozilla.*?Windows.*?Gecko.*?\sFirefox.*?/) { system("$sqlite $db \"update useragents set type='browser likely' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Mozilla.*?(?:iPad|iPhone).*?AppleWebKit.*?Gecko.*?\sMobile.*?\sSafari.*?/) { 
-			system("$sqlite $db \"update useragents set type='mobile' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/^Mozilla\/?[0-9.]* \(PLAYSTATION \d+\; [0-9.]+\)/) { system("$sqlite $db \"update useragents set type='mobile' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Mozilla.*?MSIE.*?Windows NT.*?/) { system("$sqlite $db \"update useragents set type='browser likely' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Lynx \(textmode\)/) { system("$sqlite $db \"update useragents set type='browser likely' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Mozilla.*?Linux.*?\s+Android.*?AppleWebKit.*?Mobile Safari.*?/) { 
-			system("$sqlite $db \"update useragents set type='mobile' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/^Mozilla.*?X11.*?Gecko.*? Firefox/) { system("$sqlite $db \"update useragents set type='browser likely' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^\-$/) { system("$sqlite $db \"update useragents set type='unknown' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Mozilla.*? Ask Jeeves.*/) { system("$sqlite $db \"update useragents set type='bot' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Mozilla.*?Windows.*?AppleWebKit.*?Chrome.*?Safari.*?/) { 
-			system("$sqlite $db \"update useragents set type='browser likely' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/Opera\/?[0-9.]+ \(Windows NT [0-9.]+.*?\) Presto\/?[0-9.]+/) {
-			system("$sqlite $db \"update useragents set type='browser likely' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/^Mozilla\/?[0-9.]+( \(compatible;.*\))?$/) {
-			system("$sqlite $db \"update useragents set type='unknown' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; }
-		} 
-		when (/http:\/\/validator.w3.org\/services/) {
-			system("$sqlite $db \"update useragents set type='scanner' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/HTTP_Request2\/[0-9.]+ \(http:\/\/pear.php.net\/package\/http_request2\) PHP\/[0-9.]+/) {
-			system("$sqlite $db \"update useragents set type='automaton' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/^Mozilla.*?Macintosh.*?Chrome.*?Safari/) {
-			system("$sqlite $db \"update useragents set type='browser likely' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		default { system("$sqlite $db \"insert into useragents values('$ua','','$uas{$ua}')\""); }
-	}
+# Retry anything stored earlier without a type.
+my $set_type = $database->prepare('UPDATE useragents SET type = ? WHERE uas = ?');
+my $untyped  = $database->selectcol_arrayref(q{SELECT uas FROM useragents WHERE type = ''});
+foreach my $user_agent (@$untyped) {
+	my $type = classify($user_agent // '');
+	$set_type->execute($type, $user_agent) if $type ne '';
 }
 
-# finally, try to categorize anything that's already in the database with type="".
-my @exist = `$sqlite $db "select * from useragents where type=''"`;
-foreach my $str ( sort @exist ) {
-	chomp($str);
-	my ($ua, $type, $hc) = split(/\|/, $str);
-	given ($ua) {
-		when (/(?:[Bb]ot|Mediapartners-Google|apach0day|LinkWalker\/[0-9.]+|BPImageWalker\/[0-9.]+|AdnormCrawler|facebookexternalhit\/[0-9.]+)/) { 
-			system("$sqlite $db \"update useragents set type='bot' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/ZmEu/) { system("$sqlite $db \"update useragents set type='malware' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/(?:\(\)\s*\{\s*\:\;\s*\}|shellshock-scan|\(\)\{\.\;\}\;wget)/) { 
-			system("$sqlite $db \"update useragents set type='shellshock' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/Windows-Media-Player\\?\/?[0-9.]+/) { system("$sqlite $db \"update useragents set type='media-player' where uas='$ua'\"");	if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^(?:[wW]get|[Hh][Tt][Tt]rack|LWP\:\:Simple\/[0-9.]* libwww-perl\/[0-9.]*|Python-httplib2\/[0-9.]+ \(gzip\)|Curl\/PHP [0-9.]+)/) { 
-			system("$sqlite $db \"update useragents set type='automaton' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/^(?:TrackBack.*?|java|curl|libwww-perl\/[0-9.])/) { system("$sqlite $db \"update useragents set type='automaton' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/(?:wispr|paros|brutus|\\?.nasl|jBrowser-WAP)/) { system("$sqlite $db \"update useragents set type='unknown' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Nokia7650.*?/) { system("$sqlite $db \"update useragents set type='mobile' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/(?:webinspect|w3af\.sourceforge\.net|Mozilla\/?[0-9.]* \(Nikto\/?[0-9.]*\)|masscan\/[0-9.]+|Cloud mapping experiment\.)/) { 
-			system("$sqlite $db \"update useragents set type='scanner' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/^$/) { system("$sqlite $db \"update useragents set type='unknown' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Mozilla.*?Windows.*?Gecko.*?\sFirefox.*?/) { system("$sqlite $db \"update useragents set type='browser likely' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Mozilla.*?(?:iPad|iPhone).*?AppleWebKit.*?Gecko.*?\sMobile.*?(?:\sSafari.*?)?/) { 
-			system("$sqlite $db \"update useragents set type='mobile' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/^Mozilla\/?[0-9.]* \(PLAYSTATION \d+\; [0-9.]+\)/) { system("$sqlite $db \"update useragents set type='mobile' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Mozilla.*?MSIE.*?Windows NT.*?/) { system("$sqlite $db \"update useragents set type='browser likely' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Lynx \(textmode\)/) { system("$sqlite $db \"update useragents set type='browser likely' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Mozilla.*?Linux.*?\s+Android.*?AppleWebKit.*?Mobile Safari.*?/) { 
-			system("$sqlite $db \"update useragents set type='mobile' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/^Mozilla.*?X11.*?Gecko.*? Firefox/) { system("$sqlite $db \"update useragents set type='browser likely' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^\-$/) { system("$sqlite $db \"update useragents set type='unknown' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Mozilla.*? Ask Jeeves.*/) { system("$sqlite $db \"update useragents set type='bot' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } }
-		when (/^Mozilla.*?Windows.*?AppleWebKit.*?Chrome.*?Safari.*?/) { 
-			system("$sqlite $db \"update useragents set type='browser likely' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/Opera\/?[0-9.]+ \(Windows NT [0-9.]+.*?\) Presto\/?[0-9.]+/) {
-			system("$sqlite $db \"update useragents set type='browser likely' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/^Mozilla\/?[0-9.]+( \(compatible;.*\))?$/) {
-			system("$sqlite $db \"update useragents set type='unknown' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; }
-		} 
-		when (/(?:http:\/\/validator.w3.org\/services|W3C_I18n-Checker\/[0-9.]+|Validator.nu\/LV)/) {
-			system("$sqlite $db \"update useragents set type='scanner' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/HTTP_Request2\/[0-9.]+ \(http:\/\/pear.php.net\/package\/http_request2\) PHP\/[0-9.]+/) {
-			system("$sqlite $db \"update useragents set type='automaton' where uas='$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		when (/^Mozilla.*?Macintosh.*?Chrome.*?Safari/) {
-			system("$sqlite $db \"update useragents set type='browser likely' where uas like '$ua'\""); if ($? ne 0) { print STDERR "UA=$ua\n"; } 
-		}
-		# We don't want the default here, because the type is already blank
-		#default { system("$sqlite $db \"insert into useragents values('$ua','','$uas{$ua}')\""); }
-	}
-}
-	
+$database->commit;
+$database->disconnect;
