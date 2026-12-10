@@ -3,6 +3,7 @@
 use strict;
 use warnings;
 
+use DBI;
 use Geo::IP::PurePerl;
 use Data::Dumper;
 use Term::ANSIColor;
@@ -47,44 +48,43 @@ close IN;
 #system("gzip -d /tmp/GeoIP.dat.gz");
 #system("cp -vf /tmp/GeoIP.dat /usr/local/share/GeoIP/");
 
-# check if the database file exists
-my $dbfile = '/www/db/countries.db';
-if ( ! -f $dbfile ) {
-	system("sqlite3 $dbfile 'CREATE TABLE countries (ip varchar(255), country_code varchar(4), country_name varchar(255), hitcount INTEGER);'");
-}
-if (( -f $dbfile ) && ( -z $dbfile )) {
-	system("sqlite3 $dbfile 'CREATE TABLE countries (ip varchar(255), country_code varchar(4), country_name varchar(255), hitcount INTEGER);'");
-}
+# Log fields are untrusted: they reach SQL only through placeholders, never a shell.
+my $database_path = '/www/db/countries.db';
+my $database = DBI->connect("dbi:SQLite:dbname=$database_path", '', '',
+	{ RaiseError => 1, PrintError => 0, AutoCommit => 0 });
+$database->do('CREATE TABLE IF NOT EXISTS countries (ip varchar(255), country_code varchar(4), country_name varchar(255), hitcount INTEGER)');
+$database->do('CREATE INDEX IF NOT EXISTS countries_ip ON countries(ip)');
+my $add_hits = $database->prepare('UPDATE countries SET hitcount = COALESCE(hitcount, 0) + ? WHERE ip = ?');
+my $insert = $database->prepare('INSERT INTO countries (ip, country_code, country_name, hitcount) VALUES (?, ?, ?, ?)');
 
-my %records;
-my @results = `sqlite3 $dbfile 'select ip, hitcount from countries';`;
-foreach my $rec ( @results ) {
-	chomp($rec);
-	my ($dip, $dhc) = split(/\|/, $rec);
-	$records{$dip} = $dhc;
-}	
+sub escape_html {
+	my ($text) = @_;
+	my %entities = ('&' => '&amp;', '<' => '&lt;', '>' => '&gt;', '"' => '&quot;');
+	$text =~ s/([&<>"])/$entities{$1}/g;
+	return $text;
+}
 
 open OMAIL, ">/tmp/$$.m" or die "Couldn't open file ($$.m) for writing: $! \n";
 print OMAIL <<EOF;
 <html><body>
 <table border="1">
 EOF
-foreach my $c ( sort(keys(%ccs)) ) {
-	next if ((!defined($c)) || ($c eq ""));
-	print OMAIL "<tr><td>$c</td><td>$cns{$c}</td><td>&nbsp;</td></tr>\n";
-	foreach my $ip ( keys(%{$ccs{$c}}) ) {
-		next if ((!defined($ip)) || ($ip eq ""));
-		print OMAIL "<tr><td>&nbsp;</td><td>$ip</td><td>$ccs{$c}{$ip}</td></tr>\n";
-		if (exists($records{$ip})) {
-			my $total = $ccs{$c}{$ip} + $records{$ip};
-			my $ec = system("sqlite3 /www/db/countries.db \"update countries set hitcount=$total where ip='$ip';\"");
-			print "===> $ec <===\n" if ($verbose);
+foreach my $code ( sort(keys(%ccs)) ) {
+	print OMAIL "<tr><td>$code</td><td>$cns{$code}</td><td>&nbsp;</td></tr>\n";
+	foreach my $ip ( keys(%{$ccs{$code}}) ) {
+		next if ($ip eq "");
+		my $hit_count = $ccs{$code}{$ip};
+		print OMAIL "<tr><td>&nbsp;</td><td>", escape_html($ip), "</td><td>$hit_count</td></tr>\n";
+		if ($add_hits->execute($hit_count, $ip) > 0) {
+			print "===> updated $ip <===\n" if ($verbose);
 		} else {
-			my $ec = system("sqlite3 /www/db/countries.db \"insert into countries (ip, country_code, country_name, hitcount) values( '$ip', '$c', '$cns{$c}', '$ccs{$c}{$ip}')\";");
-			print "===< $ec >===\n" if ($verbose);
+			$insert->execute($ip, $code, $cns{$code}, $hit_count);
+			print "===< inserted $ip >===\n" if ($verbose);
 		}
 	}
 }
+$database->commit;
+$database->disconnect;
 
 print OMAIL <<EOF;
 </table>

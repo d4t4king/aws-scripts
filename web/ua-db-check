@@ -147,14 +147,14 @@ begin
 		puts k
 		to_write[k].each do |vv|
 			if k.to_s == "browser"
-				puts "UPDATE useragents SET type='browser likely' WHERE uas='#{vv}'"
-				db.execute "UPDATE useragents SET type='browser likely' WHERE uas='#{vv}'"
+				puts "type='browser likely' uas=#{vv.inspect}"
+				db.execute "UPDATE useragents SET type=? WHERE uas=?", ['browser likely', vv]
 			elsif k.to_s == "hax"
-				puts "UPDATE useragents SET type='amature hax' WHERE uas='#{vv}'"
-				db.execute "UPDATE useragents SET type='amature hax' WHERE uas='#{vv}'"
+				puts "type='amature hax' uas=#{vv.inspect}"
+				db.execute "UPDATE useragents SET type=? WHERE uas=?", ['amature hax', vv]
 			else
-				puts "UPDATE useragents SET type='#{k}' WHERE uas='#{vv}'"
-				db.execute "UPDATE useragents SET type='#{k}' WHERE uas='#{vv}'"
+				puts "type='#{k}' uas=#{vv.inspect}"
+				db.execute "UPDATE useragents SET type=? WHERE uas=?", [k.to_s, vv]
 			end
 		end
 	end
