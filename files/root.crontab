@@ -21,6 +21,7 @@
 # 
 # m h  dom mon dow   command
 55 16 * * * /root/scripts/acclog
+# Set REPORT_RECIPIENT=<address> in the installed crontab, not in the repository.
 0 17 * * * /usr/bin/perl -w /home/ubuntu/scripts/access-countries.pl
 # run access info
 5 17 * * 1 /usr/bin/perl -w /home/ubuntu/scripts/get-info.pl

@@ -3,6 +3,9 @@
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/private-workspace.sh"
 
+# Site-specific names stay out of the repository; fail before doing any work.
+: "${WORK_BACKUP_HOST:?set to the host that receives backups}"
+
 DATE=$(date "+%Y-%m-%d-%H-%M-%S")
 
 echo $DATE
@@ -24,7 +27,7 @@ else
 	# Skip any VMs for the full backup.  We should have gotten them in the "home" backup.
 	TARBALL="${BACKUP_DIR}/full_${HOSTNAME}_${DATE}.tar"
 	# This is not how we want to backup the backups, so skip that directory for now.
-	if [ "${HOSTNAME}" = "is-vmsbak-p01.sempra.com" ]; then
+	if [ "${HOSTNAME}" = "${WORK_BACKUP_SERVER:-}" ]; then
 		tar cvf "${TARBALL}" --exclude="${BACKUP_DIR}" --exclude=/dev --exclude=/tmp --exclude=/proc --exclude=/sys --exclude-backups --exclude=/media --exclude=/mnt --exclude=/var/tmp --exclude=/run --exclude=/var/run --exclude="*.iso" --exclude="*/VirtualBox VMs" --exclude="*/vmware/*" --exclude="*.ova" --exclude="/var/cache/*" --exclude=/var/cache --exclude=/opt --exclude="/opt/*" /
 		xz -9 "${TARBALL}"
 	else
@@ -33,7 +36,7 @@ else
 	fi
 fi
 
-scp "${TARBALL}.xz" 172.18.210.70:/opt/backups/ || {
+scp "${TARBALL}.xz" "${WORK_BACKUP_HOST}":/opt/backups/ || {
 	echo "There was a problem copying the tarball!  Kept ${TARBALL}.xz" >&2
 	exit 1
 }

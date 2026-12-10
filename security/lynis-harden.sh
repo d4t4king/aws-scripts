@@ -64,8 +64,8 @@ if [ -e /etc/gentoo-release -a ! -z /etc/gentoo-release ]; then
 	OS="gentoo"
 elif [ -e /etc/debian_version -a ! -z /etc/debian_version ]; then
 	OS="debian/ubuntu"
-elif [ -e /etc/centos_version -a ! -z /etc/centos_version ]; then
-	OS="centos/redhat"
+elif [ -s /etc/redhat-release ]; then
+	OS="redhat/centos"
 else
 	OS="unknown"
 fi
@@ -147,8 +147,11 @@ else
 fi
 
 if [[ $(is_installed apache2) == "TRUE" ]]; then
-	echo -n "Enabling TRACE HTTP verb...."
-	sed -i -e 's/\(TraceEnable Off\)/#\1/' -e 's/\(#\)\(TraceEnable On\)/\2/' /etc/apache2/conf-enabled/security.conf
+	echo -n "Disabling TRACE HTTP verb...."
+	CONF=/etc/apache2/conf-enabled/security.conf
+	sed -i --follow-symlinks -E 's/^[#[:space:]]*TraceEnable[[:space:]]+(On|Off|extended)[[:space:]]*$/TraceEnable Off/' "$CONF"
+	grep -q '^TraceEnable Off' "$CONF" || echo "TraceEnable Off" >> "$CONF"
+	systemctl reload apache2
 	echo "done."
 	# TODO Add necessary seds for DISabling ServerName
 else
@@ -310,26 +313,12 @@ else
 	echo "/etc/modprobe.d/blacklist-firewire.conf exists.  Firewire may already be disabled.  Check manually to be sure."
 fi
 
-if [ -e /etc/modprobe.conf -a ! -z /etc/modprobe.conf ]; then
-	grep "install usb-storage /bin/true" /etc/modprobe.conf > /dev/null
-	if [ ! $? -eq 0 ]; then
-		echo "Disabling USB storage..."
-		echo "install usb-storage /bin/true" >> /etc/modprobe.conf
-	else
-		echo "Looks like USB storage may already be disabled.  Check /etc/modprobe.conf manually to be sure."
-	fi
-else
-	echo "Creating /etc/modprobe.conf..."
-	touch /etc/modprobe.conf
-	echo "Disabling USB storage..."
-	echo "install usb-storage /bin/true" >> /etc/modprobe.conf
-fi
-
-# Disable unnecessary/antiquated protocols.
-echo "Disabling unnecessary protocols."
-for P in dccp sctp tipc rds; do
-	echo "install ${P} /bin/true" >> /etc/modprobe.conf
-done
+# modprobe only reads *.d directories; /etc/modprobe.conf is ignored.
+echo "Disabling USB storage and unnecessary protocols."
+mkdir -p /etc/modprobe.d
+for MODULE in usb-storage dccp sctp tipc rds; do
+	echo "install ${MODULE} /bin/true"
+done > /etc/modprobe.d/lynis-hardening.conf
 
 # Disable and secure the CUPS daemon
 echo "Disable and secure the CUPS daemon."

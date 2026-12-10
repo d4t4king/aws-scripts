@@ -45,13 +45,13 @@ fi
 # 	/usr/local/bin/pd3000 "Backup complete." "Copying to storage..."
 # fi
 # if [ "${HOSTNAME}" == "jupiter.dataking.us" -o "${HOSTNAME}" == "neptune.dataking.us" ]; then
-# 	scp ${TARBALL} 192.168.100.5:/opt/backups/${HOSTNAME}/
+# 	scp ${TARBALL} BACKUP_HOST:/opt/backups/${HOSTNAME}/
 # elif [ "${HOSTNAME}" == "luna" ]; then
 # 	scp ${TARBALL} oortcloud:/opt/backups/${HOSTNAME}.dataking.us/
 # elif [ "${HOSTNAME}" == "oortcloud.dataking.us" ]; then
 # 	cp -vf ${TARBALL} /opt/backups/${HOSTNAME}/
 # else
-# 	scp ${TARBALL} 192.168.1.61:/opt/backups/${HOSTNAME}/
+# 	scp ${TARBALL} BACKUP_HOST:/opt/backups/${HOSTNAME}/
 # fi
 # Nothing above copies the archive elsewhere, so it must not be removed here.
 echo "Backup kept at ${TARBALL}"

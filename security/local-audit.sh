@@ -54,57 +54,27 @@ function is_installed() {
 	fi
 }
 
-### checks the mode on a file or directory
+### GOOD when the file or directory grants nothing beyond the allowed mode.
+### Stricter modes pass, so a "fix" never loosens permissions.
 function check_mode() {
-#set +x
-    FIFO=$1
-    MODE_TYPE=$2
-    declare -A C_MODE
-    case ${MODE_TYPE^^} in 
-        "HOME")
-            C_MODE=( [file]=600 [directory]=750 )
-            ;;
-        "CRON")
-            C_MODE=( [file]=600 [directory]=700 )
-            ;;
-        "SSHD")
-            C_MODE=( [file]=650 [directory]=750 )
-            ;;
+    local path=$1 allowed
+    case "${2^^}:$([[ -d ${path} ]] && echo directory || echo file)" in
+        HOME:directory) allowed=750 ;;
+        HOME:file) allowed=600 ;;
+        CRON:directory | SSHD:directory) allowed=700 ;;
+        CRON:file | SSHD:file) allowed=600 ;;
+        PUBLIC:file) allowed=644 ;;
         *)
-            echo "Don't know how to handle mode type ${MODE_TYPE^^}"
+            echo "Don't know how to handle mode type ${2^^} for ${path}" >&2
             exit 11
             ;;
     esac
-    declare -i MODE
-    MODE=$(stat -c %a ${FIFO}) 
-    if [[ -f ${FIFO} ]]; then
-        if [[ $MODE -ne ${C_MODE["file"]} ]]; then
-            echo "BAD"
-        else
-            echo "GOOD"
-        fi
-    elif [[ -d ${FIFO} ]]; then 
-        if [[ $MODE -ne ${C_MODE["directory"]} ]]; then
-            echo "BAD"
-        else
-            echo "GOOD"
-        fi
-    else
-        echo "WARNING  :::  Unrecognized filesystem object.  Expected file or directory."
-    fi
-#set -x
+    if ((8#$(stat -c %a "${path}") & ~8#${allowed})); then echo "BAD"; else echo "GOOD"; fi
 }
 
 ### checks the owner on a file or directory
 function check_owner() {
-    FIFO=$1
-    OO=$2
-    OWNER=$(stat -c %U ${FIFO}) 
-    if [[ ${OWNER,,} -ne ${OO,,} ]]; then
-        echo "BAD"
-    else
-        echo "GOOD"
-    fi
+    if [[ $(stat -c %U "$1") == "$2" ]]; then echo "GOOD"; else echo "BAD"; fi
 }
 
 function fix_mode() {
@@ -224,29 +194,23 @@ echo "  --------------------"
 
 for U in charlie pi ubuntu; do
     #echo -n "DEBUGGGG::: ${U} = "
-    for FIFO in "/home/${U}" "/home/${U}/.ssh" "/home/${U}/.ssh/authorized_keys"; do
+    for FIFO in "/home/${U}"; do  # .ssh and its contents are checked further down
         if [[ -e ${FIFO} ]]; then               # If the file or directory exists....
             RV=$(check_mode ${FIFO} "HOME")
             #echo "INFO  ::::  RV=${RV}"
-            if [[ ${RV} -eq "GOOD" ]]; then
+            if [[ ${RV} == "GOOD" ]]; then
                 echo "    Mode for ${FIFO} is correct."
             else
                 echo "WARNING  :::  Incorrect mode for ${FIFO}"
                 echo "         :::  Press ENTER to correct permissions on ${FIFO} to secure values."
                 read DUMMY
                 if [[ ${DUMMY,,} == "\n" || ${DUMMY,,} == "" ]]; then
-                    if [[ -d ${FIFO} ]]; then
-                        chmod 750 ${FIFO}
-                    elif [[ -f ${FIFO} ]]; then
-                        chmod 600 ${FIFO}
-                    else
-                        echo "WARNING  :::  Unable to determine if ${FIFO} is file or directory."
-                    fi
+                    chmod g-w,o-rwx "${FIFO}"  # only ever removes access
                 fi
             fi
             CHECKS_RUN+=1
             RV=$(check_owner ${FIFO} ${U})
-            if [[ ${RV} -eq "GOOD" ]]; then
+            if [[ ${RV} == "GOOD" ]]; then
                 echo "    Owner for ${FIFO} is correct"
             else
                 echo "WARNING  :::  Incorrect owner for ${FIFO}!"
@@ -284,18 +248,11 @@ echo "  --------------------"
 echo "  Check if each user has .bashrc..."
 echo "  --------------------"
 for U in charlie pi ubuntu; do
-    if [[ -e /home/${U}/.bashrc && ! -z /home/${U}/.bashrc ]]; then
+    if [[ -s /home/${U}/.bashrc ]]; then
         echo "    User ${U} has a .bashrc that is not 0 bytes."
     else
         echo "    .bashrc not located for ${U}....copying."
-        cp files/.bashrc /home/${U}/
-	RV=$(check_owner /home/${U} ${U})
-	if [[ $RV -ne "GOOD" ]]; then
-		echo "      Fixing permissions on /home/${U}/.bashrc."
-		chown ${U} /home/${U}/.bash_aliases
-	else
-		echo "      Ownership for /home/${U}/.bash_aliases IS correct."
-	fi
+        install -o "${U}" -m 644 files/.bashrc /home/${U}/.bashrc
     fi
 done
 CHECKS_RUN+=1
@@ -304,18 +261,11 @@ echo "  --------------------"
 echo "  Check if each user has .bash_aliases..."
 echo "  --------------------"
 for U in charlie pi ubuntu; do
-    if [[ -e /home/${U}/.bash_aliases && ! -z /home/${U}/.bash_aliases ]]; then
+    if [[ -s /home/${U}/.bash_aliases ]]; then
         echo "    User ${U} has a .bash_aliases that is not 0 bytes."
     else
         echo "    .bash_aliases not located for ${U}....copying."
-        cp files/.bash_aliases /home/${U}/
-	RV=$(check_owner /home/${U} ${U})
-	if [[ $RV -ne "GOOD" ]]; then
-		echo "      Fixing permissions on /home/${U}/.bashrc."
-		chown ${U} /home/${U}/.bash_aliases
-	else
-		echo "      Ownership for /home/${U}/.bash_aliases IS correct."
-	fi
+        install -o "${U}" -m 644 files/.bash_aliases /home/${U}/.bash_aliases
     fi
 done
 CHECKS_RUNS+=1
@@ -324,11 +274,11 @@ echo "  --------------------"
 echo "  Check if each user has .profile..."
 echo "  --------------------"
 for U in charlie pi ubuntu; do
-    if [[ -e /home/${U}/.profile && ! -z /home/${U}/.profile ]]; then
+    if [[ -s /home/${U}/.profile ]]; then
         echo "    User ${U} has a .profile that is not 0 bytes."
     else
-        echo "    .bashrc not located for ${U}....copying."
-        cp files/.profile /home/${U}/
+        echo "    .profile not located for ${U}....copying."
+        install -o "${U}" -m 644 files/.profile /home/${U}/.profile
     fi
 done
 CHECKS_RUN+=1
@@ -443,7 +393,7 @@ echo "  --------------------"
 for CRON in "/etc/cron.d" "/etc/cron.daily" "/etc/cron.hourly" "/etc/cron.monthly" "/etc/cron.weekly" "/etc/cron.yearly" "/etc/crontab"; do
     if [[ -e ${CRON} ]]; then
         RV=$(check_mode ${CRON} "CRON")
-        if [[ ${RV} -eq "GOOD" ]]; then
+        if [[ ${RV} == "GOOD" ]]; then
             echo "    Mode for ${CRON} is correct."
         else
             echo "WARNING  :::  Incorrect mode for ${CRON}"
@@ -461,19 +411,18 @@ echo "  --------------------"
 for U in charlie pi ubuntu; do
     for FIFO in "/home/${U}/.ssh" "/home/${U}/.ssh/authorized_keys" "/home/${U}/.ssh/id_rsa" "/home/${U}/.ssh/id_rsa.pub"; do
         if [[ -e ${FIFO} ]]; then               # If the file or directory exists....
-            RV=$(check_mode ${FIFO} "SSHD")
-            #echo "INFO  ::::  RV=${RV}"
-            if [[ ${RV} -eq "GOOD" ]]; then
+            MODE_TYPE="SSHD"
+            [[ ${FIFO} == *.pub ]] && MODE_TYPE="PUBLIC"
+            if [[ $(check_mode "${FIFO}" "${MODE_TYPE}") == "GOOD" ]]; then
                 echo "    Mode for ${FIFO} is correct."
             else
                 echo "WARNING  :::  Incorrect mode for ${FIFO}!"
             fi
             CHECKS_RUN+=1
-            RV=$(check_owner ${FIFO} "root")
-            if [[ ${RV} -eq "GOOD" ]]; then
-                echo "    Owner for ${FIFO} is correct. (root)"
+            if [[ $(check_owner "${FIFO}" "${U}") == "GOOD" ]]; then
+                echo "    Owner for ${FIFO} is correct. (${U})"
             else
-                echo "WARNING  :::  Incorrect owner for ${FIFO}!  (wanted: root)"
+                echo "WARNING  :::  Incorrect owner for ${FIFO}!  (wanted: ${U})"
             fi
             CHECKS_RUN+=1
         else

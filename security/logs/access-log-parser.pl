@@ -10,6 +10,11 @@ use Data::Dumper;
 use Geo::IP::PurePerl;
 use URI::Encode;
 use Net::IPv4Addr qw( :all );
+use FindBin;
+use lib "$FindBin::Bin", "$FindBin::Bin/..";
+use NeverBlock;
+use TerminalText qw( printable );
+my $never_block = NeverBlock->load;
 my ($help, $nocolor);
 use Getopt::Long;
 GetOptions(
@@ -72,6 +77,8 @@ foreach my $c ( ipv4sort keys %clients ) {
 	my $cn = $gi->country_name_by_addr($c);
 	$countries{$cn}++;
 	if ((!defined($org)) || ($org eq "")) { $org = "NOT DEFINED"; }
+	$org = printable($org);
+	$country = printable($country);
 	if ($nocolor) {
 		print "$c \t :: $country :: $cc :: ";
 	} else {
@@ -79,21 +86,21 @@ foreach my $c ( ipv4sort keys %clients ) {
 	}
 	if (length($cn) > 16) { 
 		if ($nocolor) {
-			print "\t:: $org ( ".join(" ", keys(%{$uaips{$c}}))." ) \n";
+			print "\t:: $org ( ".join(" ", map { printable($_) } keys(%{$uaips{$c}}))." ) \n";
 		} else {
-			print "\t:: "; print color 'cyan'; print "$org"; print color 'reset'; print color 'green'; print " ( ".join(" ", keys(%{$uaips{$c}}))." ) "; print color 'reset'; print "\n"; 
+			print "\t:: "; print color 'cyan'; print "$org"; print color 'reset'; print color 'green'; print " ( ".join(" ", map { printable($_) } keys(%{$uaips{$c}}))." ) "; print color 'reset'; print "\n"; 
 		}
 	} elsif (length($cn) > 8) { 
 		if ($nocolor) {
-			print "\t\t:: $org ( ".join(" ", keys(%{$uaips{$c}}))." ) \n";
+			print "\t\t:: $org ( ".join(" ", map { printable($_) } keys(%{$uaips{$c}}))." ) \n";
 		} else {
-			print "\t\t:: "; print color 'cyan'; print "$org"; print color 'reset'; print color 'green'; print " ( ".join(" ", keys(%{$uaips{$c}}))." ) "; print color 'reset'; print "\n"; 
+			print "\t\t:: "; print color 'cyan'; print "$org"; print color 'reset'; print color 'green'; print " ( ".join(" ", map { printable($_) } keys(%{$uaips{$c}}))." ) "; print color 'reset'; print "\n"; 
 		}
 	} else { 
 		if ($nocolor) {
-			print "\t\t\t:: $org ( ".join(" ", keys(%{$uaips{$c}}))." ) \n";
+			print "\t\t\t:: $org ( ".join(" ", map { printable($_) } keys(%{$uaips{$c}}))." ) \n";
 		} else {
-			print "\t\t\t:: "; print color 'cyan'; print "$org"; print color 'reset'; print color 'green'; print " ( ".join("", keys(%{$uaips{$c}}))." ) "; print color 'reset'; print "\n"; 
+			print "\t\t\t:: "; print color 'cyan'; print "$org"; print color 'reset'; print color 'green'; print " ( ".join("", map { printable($_) } keys(%{$uaips{$c}}))." ) "; print color 'reset'; print "\n"; 
 		}
 	}
 	
@@ -103,31 +110,31 @@ foreach my $c ( ipv4sort keys %clients ) {
 		if ($req =~ /\%[0-9a-fA-F][0-9a-fA-F]/) {
 			my $dcd = $uri->decode($req);
 			if ($nocolor) {
-				print "\\_> $dcd\n";
+				print "\\_> ", printable($dcd), "\n";
 			} else {
-				print color 'bold red'; print "\\_> $dcd\n"; print color 'reset'; 
+				print color 'bold red'; print "\\_> ", printable($dcd), "\n"; print color 'reset'; 
 			}
 		} elsif ($req =~ /\\x[0-9a-fA-F][0-9a-fA-F]/) {
 			#$req =~ s/\\//g; $req =~ s/x//g;
 			$req =~ s{\\x(..)}{chr hex $1}eg;
 			if ($nocolor) {
-				print "\\_> $req\n";
+				print "\\_> ", printable($req), "\n";
 			} else {
-				print color 'bold red'; print "\\_> $req\n"; print color 'reset';
+				print color 'bold red'; print "\\_> ", printable($req), "\n"; print color 'reset';
 			}
 		} else {
-			print "\\_> $req\n";
+			print "\\_> ", printable($req), "\n";
 		}
 	}
 
 	foreach my $ua ( keys %{$uaips{$c}} ) {
 		given ($ua) {
 			when (/ZmEu/) {
-				print "BLOCK (ZmEu):  $c -> $ua \'iptables -I INPUT 1 -s $c -j DROP\'\n";
+				print "BLOCK (ZmEu):  $c -> ".printable($ua)." \'iptables -I INPUT 1 -s $c -j DROP\'\n";
 				&add_ipt_block($c);
 			}
 			when (/masss?can/) {
-				print "BLOCK (masscan):  $c -> $ua \'iptables -I INPUT 1 -s $c -j DROP\'\n";
+				print "BLOCK (masscan):  $c -> ".printable($ua)." \'iptables -I INPUT 1 -s $c -j DROP\'\n";
 				&add_ipt_block($c);
 			}
 		}
@@ -142,14 +149,18 @@ if ($nocolor) {
 foreach my $line ( @unmatched ) {
 	chomp($line);
 	if ($nocolor) {
-		print $line;
+		print printable($line), "\n";
 	} else {
-		print color 'bold white on_blue'; print $line; print color 'reset'; print "\n";
+		print color 'bold white on_blue'; print printable($line); print color 'reset'; print "\n";
 	}
 }
 
 sub add_ipt_block($) {
 	my $ip = shift(@_);
+	unless ($never_block) {
+		print "No never-block file: not blocking $ip.\n";
+		return 0;
+	}
 	
 	use IPTables::ChainMgr;
 	my %opts = (
@@ -178,14 +189,7 @@ sub add_ipt_block($) {
 		return 0;
 	} else {
 		### add the rule
-		if ($ip eq "66.27.87.243"      ||
-			$ip eq "54.201.84.16"      ||
-			$ip eq "54.68.91.48"       ||
-			$ip eq "50.112.189.69"     ||
-			$ip eq "54.68.176.135"     ||
-			$ip eq "54.191.148.250"    ||
-			$ip eq "54.69.1.206"       ||
-			ipv4_in_network("161.209.0.0", $ip)) {
+		if ($never_block->contains($ip)) {
 			print "Belligerently refusing to block $ip!\n";
 			return 0;
 		}

@@ -26,7 +26,6 @@ def parse_arguments():
     p.add_argument('--iptables-path', dest='iptables_path', help='the path to the iptables binary') # This may not be required or used if we want to try the iptc library.
     p.add_argument('--iptables-outfile', dest='iptables_out', help='the output file to write to')
     p.add_argument('--iptables-err', dest='iptables_err', default='/tmp/iptables.err', help='the output file to write errors')
-    p.add_argument('-t', '--ipinfo-token', dest='ipinfo_token', help="The Bearer token to use with ipinfo api calls.")
     return p.parse_args()
 
 def get_country_code_from_ip(ipaddress: IP.IPv4Address | IP.IPv6Address, authtoken: str) -> str:
@@ -64,6 +63,10 @@ def get_country_code_from_ip(ipaddress: IP.IPv4Address | IP.IPv6Address, authtok
         else:
             return "UNK"
 
+def printable(text: str) -> str:
+    """Escape anything in untrusted log text that could drive a terminal."""
+    return re.sub(r"[^\t\x20-\x7e]", lambda match: f"\\x{ord(match[0]):02x}", text)
+
 def add_block(block_dict: dict, client: str | IP.IPv4Address | IP.IPv4Network) -> dict:
     if client in block_dict.keys():
         block_dict[client] += 1
@@ -83,6 +86,10 @@ def main():
     pp = pprint.PrettyPrinter(indent=4)
 
     args = parse_arguments()
+    # Read from the environment so it never appears in the process list.
+    token = os.environ.get("IPINFO_TOKEN")
+    if not token:
+        sys.exit("ERROR :: Set IPINFO_TOKEN.")
 
     if args.debug:
         args.verbose = True
@@ -124,7 +131,7 @@ def main():
     with open(args.input_file, 'r') as inf:
         for line in inf.readlines():
             if args.verbose:
-                print(f"INFO :: Processing line: {line.strip()}")
+                print(f"INFO :: Processing line: {printable(line.strip())}")
             #   skip empty lines
             if re.search(r"^\s*$", line):
                 if 'blank' in msg_type_count.keys():
@@ -164,22 +171,22 @@ def main():
                     print(f"INFO :: Matched a line to analyze (regex 1)...")
                 m = re.search(nginx_log_1_rgx, line)
                 if args.verbose:
-                    print(f"INFO :: group1: {m.group(1)}, group2: {m.group(2)}, group3: {m.group(3)}, group4: {m.group(4)}, group5: {m.group(5)}") # pyright: ignore[reportOptionalMemberAccess]
+                    print(f"INFO :: group1: {printable(m.group(1))}, group2: {printable(m.group(2))}, group3: {printable(m.group(3))}, group4: {printable(m.group(4))}, group5: {printable(m.group(5))}") # pyright: ignore[reportOptionalMemberAccess]
                 clientip = m.group(1) # pyright: ignore[reportOptionalMemberAccess]
                 if args.verbose:
                     print(f"INFO :: clientip: {clientip}")
                 datestr = m.group(2) # pyright: ignore[reportOptionalMemberAccess]
                 if args.verbose:
-                    print(f"INFO :: datestr: {datestr}")
+                    print(f"INFO :: datestr: {printable(datestr)}")
                 request = m.group(3) # pyright: ignore[reportOptionalMemberAccess]
                 if args.verbose:
-                    print(f"INFO :: request: {request}")
+                    print(f"INFO :: request: {printable(request)}")
                 httpstatus = m.group(4) # pyright: ignore[reportOptionalMemberAccess]
                 if args.verbose:
-                    print(f"INFO :: httpstatus: {httpstatus}")
+                    print(f"INFO :: httpstatus: {printable(httpstatus)}")
                 ua = m.group(5) # pyright: ignore[reportOptionalMemberAccess]
                 if args.verbose:
-                    print(f"INFO :: ua: {ua}")
+                    print(f"INFO :: ua: {printable(ua)}")
                 #   parse the various formats of log lines counting:
                 #       clients (IPs)
                 # clients[clientip] = clients.get(clientip, 0) + 1
@@ -252,7 +259,7 @@ def main():
     for client in clients.keys():
     #   get country, organization, description, and owner
     # collect countries by hit count
-        cc = get_country_code_from_ip(client, args.ipinfo_token)
+        cc = get_country_code_from_ip(client, token)
         print(f"INFO :: CC: {client} -> {cc}")
         if cc in countries.keys():
             countries[cc] += 1
@@ -281,7 +288,7 @@ def main():
                 exit(1)
                 print(f"INFO :: Matched possible hex encoded request.")
                 decoded = urllib.parse.unquote(req)
-                print(f"INFO :: decoded str: {decoded}")
+                print(f"INFO :: decoded str: {printable(decoded)}")
                 # b_req = req.encode("utf-8")
                 # ascii_decoded = b_req.decode('ascii')
                 # print(f"ASCII decoded: {ascii_decoded}")
@@ -290,7 +297,7 @@ def main():
             else:
                 if args.verbose:
                     print(f"INFO :: Matched a request that is either not encoded or encoding in unrecognized.")
-            print(f"{req}")
+            print(printable(req))
 
         # loop through the user-agents
         for ua in uaips[client].keys():
@@ -339,7 +346,7 @@ def main():
                 add_reject(to_reject, client)
             else:
                 #print(f"INFO :: Matched a user-agent that is either not recognized as a bot or is a bot we don't care about.")
-                print(f"INFO :: client={client}, ua={ua}")
+                print(f"INFO :: client={client}, ua={printable(ua)}")
 
 if __name__=='__main__':
     main()
