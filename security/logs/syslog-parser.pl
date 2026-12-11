@@ -10,6 +10,10 @@ use Parse::Syslog;
 use Data::Dumper;
 use IPTables::ChainMgr;
 use Net::IPv4Addr qw( :all );
+use FindBin;
+use lib "$FindBin::Bin", "$FindBin::Bin/..";
+use NeverBlock;
+use TerminalText qw( printable );
 
 my %opts = (
 	iptables    =>  '/sbin/iptables',
@@ -36,14 +40,14 @@ while (my $sl = $parser->next) {
 				#do nothing;
 			} else {
 				given  ($sl->{'text'}) {
+					when (/^NOQUEUE: reject: RCPT from [^\[\s]*\[((?:\d{1,3}\.){3}\d{1,3})\]/) { 	$smtp_relay_attempts{$1}++; 	}
 					when (/to=<(.*)>, orig_to=<?(.*?)>?, relay=(.*?),\s*/) { 	$to_mails{$1}{$2}++; $relays{$3}++; 		}
 					when (/to=<(.*)>, relay=(.*?),\s*/) { 						$to_mails{$1}{'none'}++; $relays{$2}++; 	}
-					when (/NOQUEUE: reject: RCPT from .*\[(.*?)\]/) { 			my $ip = $1; $smtp_relay_attempts{$ip}++; 	}
 					when (/(?:dis)?connect from /) { 																		} 	# do nothing 
 					when (/warning: hostname/) { 																			}	# do nothing
 					when (/warning: host aws1.dataking.us\[/) { 															}	# do nothing
 					when (/lost connection after (?:MAIL|CONNECT) from/) { 													} 	# do nothing 
-					default { print colored("$sl->{'program'}: $sl->{'text'}\n", "yellow"); }
+					default { print colored(printable("$sl->{'program'}: $sl->{'text'}")."\n", "yellow"); }
 				}
 			}
 		}
@@ -66,7 +70,7 @@ while (my $sl = $parser->next) {
 		when (/NetworkManager/) {																						}
 		when (/cron(?:tab)?/) {
 			if ($sl->{'text'} =~ /(?:LIST|STARTUP|INFO)/) { }
-			else { print localtime($sl->{'timestamp'})." $sl->{'host'} $sl->{'program'} $sl->{'pid'} $sl->{'text'}\n"; }
+			else { print localtime($sl->{'timestamp'}), " ", printable("$sl->{'host'} $sl->{'program'} ".($sl->{'pid'} // '')." $sl->{'text'}"), "\n"; }
 		}
 		when (/dhclient/) {
 			if ($sl->{'text'} =~ /bound to (\d+\.\d+\.\d+\.\d+) -- /) {
@@ -74,16 +78,17 @@ while (my $sl = $parser->next) {
 				my $lastip = "";
 				if ( -f 'lastip' && ! -z 'lastip' ) {
 					open IN, "<lastip"; $lastip = <IN>; chomp($lastip); close IN;
+					$lastip = printable($lastip);
 				} else {
 					open OUT, ">lastip"; print OUT "$newip\n"; close OUT;
 				}
 				if ($newip ne $lastip) {
-					system("echo 'IP Changed.\nNew: $newip, Old: $lastip' | mail -s \"DHCP Address Changed: aws2.dataking.us\" charlie\@dataking.us");
+					send_address_change($newip, $lastip);
 				}
 			}
 		}
 		default {
-			print colored("$sl->{'program'}: $sl->{'text'}\n", "magenta");
+			print colored(printable("$sl->{'program'}: $sl->{'text'}")."\n", "magenta");
 		}
 	}
 }
@@ -91,17 +96,19 @@ while (my $sl = $parser->next) {
 printf "%s\n", colored("To Emails:", "bold cyan");
 foreach my $k ( sort keys %to_mails ) {
 	foreach my $o ( sort keys %{$to_mails{$k}} ) {
-		printf "%s <== %s\t( %s )\n", colored("$k", "yellow"), colored("$o", "green"), $to_mails{$k}{$o};
+		printf "%s <== %s\t( %s )\n", colored(printable($k), "yellow"), colored(printable($o), "green"), $to_mails{$k}{$o};
 	}
 }
 
 printf "%s\n", colored("Relays used:", "bold cyan");
 foreach my $k ( sort { $relays{$b} <=> $relays{$a} } keys %relays ) {
-	printf "%s\t( %s |\n", colored("$k", "yellow"), colored("$relays{$k}", "green");
+	printf "%s\t( %s |\n", colored(printable($k), "yellow"), colored("$relays{$k}", "green");
 }
 
 
 my $ipt_obj = new IPTables::ChainMgr(%opts);
+my $never_block = NeverBlock->load
+	or warn "No never-block file: reporting only, no rules will be added.\n";
 printf "%s\n", colored("Failed relay attempt from IPs:", "bold cyan");
 foreach my $k ( sort { $smtp_relay_attempts{$b} <=> $smtp_relay_attempts{$a} } keys %smtp_relay_attempts ) {
 	#print &printred($k)."\t( ".&printyellow($smtp_relay_attempts{$k})." ) \n";
@@ -113,16 +120,10 @@ foreach my $k ( sort { $smtp_relay_attempts{$b} <=> $smtp_relay_attempts{$a} } k
 			print colored("Found $rule_num of $rule_count\n", "bold blue");
 		} else {
 			print colored("Rule not found with source $k.\n", "yellow");
-			if ($k eq "66.27.87.243"	||
-				$k eq "54.201.84.16"	||
-				$k eq "54.68.91.48"		||
-				$k eq "50.112.189.69"	||
-				$k eq "54.68.176.135"	||
-				$k eq "54.191.148.250"	||
-				$k eq "54.69.1.206"		||
-				ipv4_in_network("161.209.0.0", $k)) {
-					print colored("Belligerently refusing to block $k!\n", "yellow");
-					next;
+			next unless $never_block;
+			if ($never_block->contains($k)) {
+				print colored("Belligerently refusing to block $k!\n", "yellow");
+				next;
 			}
 			print "Creating rule to block $k\n";
 			my ($rv, $out_ar, $errs_ar) = $ipt_obj->add_ip_rule("$k/32", "0.0.0.0/0", 1, "filter", "INPUT", "LOGNDROP", {});
@@ -131,5 +132,15 @@ foreach my $k ( sort { $smtp_relay_attempts{$b} <=> $smtp_relay_attempts{$a} } k
 	}
 }
 
-
-#######################################################################
+# The recipient is configuration, not code. The list-form pipe avoids a shell.
+sub send_address_change {
+	my ($new_address, $old_address) = @_;
+	my $recipient = $ENV{REPORT_RECIPIENT};
+	unless ($recipient) {
+		warn "REPORT_RECIPIENT is not set: address change not mailed.\n";
+		return;
+	}
+	open my $mail, '|-', 'mail', '-s', 'DHCP Address Changed', $recipient or die "Couldn't run mail: $!\n";
+	print {$mail} "IP Changed.\nNew: $new_address, Old: $old_address\n";
+	close $mail or warn "mail failed (status $?)\n";
+}

@@ -9,6 +9,9 @@ use Data::Dumper;
 use Cwd;
 #use WWW::Mechanize;
 use Getopt::Long;
+use FindBin;
+use lib "$FindBin::Bin";
+use NeverBlock;
 
 my ($mirror, $xmldir);
 GetOptions(
@@ -153,8 +156,9 @@ if ($mirror) {
 	my $cwd = getcwd();
 	if ( ! -d "/home/ubuntu/mirrors/" ) { mkdir "/home/ubuntu/mirrors"; }
 	chdir "/home/ubuntu/mirrors/";
+	my $own_hosts = NeverBlock->load or die "No never-block file: can't tell which hosts are yours.\n";
 	foreach my $ip ( @webs ) {
-		next if ($ip eq '66.27.87.243');	# Don't mirror my site.
+		next if $own_hosts->contains($ip);	# Don't mirror my own sites.
 		#my $web = WWW::Mechanize->new();
 		#$web->get($ip);
 		system("wget -q -t 1 -T 5 -m $ip");

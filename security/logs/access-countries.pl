@@ -64,7 +64,9 @@ sub escape_html {
 	return $text;
 }
 
-open OMAIL, ">/tmp/$$.m" or die "Couldn't open file ($$.m) for writing: $! \n";
+# The report is built in memory, so no temporary file is needed.
+my $report = '';
+open OMAIL, '>', \$report or die "Couldn't buffer the report: $! \n";
 print OMAIL <<EOF;
 <html><body>
 <table border="1">
@@ -91,6 +93,10 @@ print OMAIL <<EOF;
 EOF
 close OMAIL;
 
-system("mail -s \"IP Countries: $hostname\" -a \"Content-Type: text/html\" charles.heselton\@gmail.com < /tmp/$$.m");
-
-unlink("/tmp/$$.m");
+# The recipient is configuration, not code. The list-form pipe avoids a shell.
+my $recipient = $ENV{REPORT_RECIPIENT}
+	or die "REPORT_RECIPIENT is not set: database updated, report not mailed.\n";
+open my $mail, '|-', 'mail', '-s', "IP Countries: $hostname", '-a', 'Content-Type: text/html', $recipient
+	or die "Couldn't run mail: $! \n";
+print {$mail} $report;
+close $mail or die "mail failed (status $?) \n";

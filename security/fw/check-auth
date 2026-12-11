@@ -1,25 +1,10 @@
 #!/usr/bin/env ruby
 
 require 'colorize'
-require 'netaddr'
 require 'date'
 
 @ips = Hash.new
 @to_block = Array.new
-
-def check_whitelist(ipnet)
-	sdge = NetAddr::CIDR.create('161.209.0.0/16')
-	home = NetAddr::CIDR.create('66.27.86.143/32')
-	
-	case (ipnet)
-	when sdge.contains?(ipnet)
-		return true
-	when home.contains?(ipnet)
-		return true
-	else
-		return false
-	end
-end
 
 def get_ipt(today = Date.today)
 	out = `iptables-save > /root/iptables-save-#{today}`
